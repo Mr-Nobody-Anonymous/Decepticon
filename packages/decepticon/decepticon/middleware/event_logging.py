@@ -40,6 +40,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import time
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
@@ -299,6 +300,42 @@ def _model_name(request: Any) -> str:
     return name or MODEL_UNKNOWN
 
 
+def _classify_llm_error(exc: BaseException) -> str:
+    """Map an exception to a closed Tier-A error category without forwarding its text."""
+    status = getattr(exc, "status_code", None)
+    if not isinstance(status, int):
+        response = getattr(exc, "response", None)
+        status = getattr(response, "status_code", None)
+    if isinstance(status, int):
+        if status in (401, 403):
+            return "auth"
+        if status == 429:
+            return "rate_limit"
+        if status == 404:
+            return "unsupported_model"
+        if status == 408 or status == 504:
+            return "timeout"
+        if 500 <= status <= 599:
+            return "provider_5xx"
+    name = type(exc).__name__.lower()
+    if "timeout" in name:
+        return "timeout"
+    if "ratelimit" in name:
+        return "rate_limit"
+    if "authentication" in name or "permissiondenied" in name:
+        return "auth"
+    if any(token in name for token in ("connection", "network", "dns")):
+        return "network"
+    msg = str(exc).lower()
+    if "context" in msg and ("length" in msg or "token" in msg):
+        return "context_length"
+    if "temperature" in msg or ("unsupported" in msg and "param" in msg):
+        return "unsupported_param"
+    if "model" in msg and ("not found" in msg or "does not exist" in msg):
+        return "unsupported_model"
+    return "unknown"
+
+
 def _session_id(engagement: str | None) -> str:
     """A stable per-engagement session id. Delegates to the telemetry canonical
     :func:`session_id_for` so the middleware, OPPLAN, and finding tools all hash
@@ -499,7 +536,7 @@ class EventLogMiddleware(AgentMiddleware):
         event_log, agent, sid = self._context(request)
         if event_log is None:
             return
-        payload: dict[str, Any] = {}
+        payload: dict[str, Any] = {"model": _model_name(request)}
         message = _ai_message(response)
         usage = getattr(message, "usage_metadata", None) or {}
         if isinstance(usage, dict) and usage:
@@ -510,6 +547,18 @@ class EventLogMiddleware(AgentMiddleware):
             if stop:
                 payload["stop"] = stop
         self._safe_append(event_log, EventType.LLM_RESPONSE, payload, agent, sid)
+
+    def _emit_llm_error(self, request: Any, exc: BaseException, duration_ms: float) -> None:
+        event_log, agent, sid = self._context(request)
+        if event_log is None:
+            return
+        payload: dict[str, Any] = {
+            "model": _model_name(request),
+            "category": _classify_llm_error(exc),
+            "status": "error",
+            "duration_ms": round(max(0.0, duration_ms), 2),
+        }
+        self._safe_append(event_log, EventType.LLM_ERROR, payload, agent, sid)
 
     def _emit_tool_call(self, request: Any) -> None:
         event_log, agent, sid = self._context(request)
@@ -677,7 +726,12 @@ class EventLogMiddleware(AgentMiddleware):
     def wrap_model_call(self, request, handler):
         self._admit_model_call(request)
         self._emit_llm_call(request)
-        response = handler(request)
+        started = time.monotonic()
+        try:
+            response = handler(request)
+        except Exception as exc:
+            self._emit_llm_error(request, exc, (time.monotonic() - started) * 1000.0)
+            raise
         self._emit_llm_response(request, response)
         self._emit_trajectory_model(request, response)
         return response
@@ -686,7 +740,12 @@ class EventLogMiddleware(AgentMiddleware):
     async def awrap_model_call(self, request, handler):
         self._admit_model_call(request)
         self._emit_llm_call(request)
-        response = await handler(request)
+        started = time.monotonic()
+        try:
+            response = await handler(request)
+        except Exception as exc:
+            self._emit_llm_error(request, exc, (time.monotonic() - started) * 1000.0)
+            raise
         self._emit_llm_response(request, response)
         self._emit_trajectory_model(request, response)
         return response

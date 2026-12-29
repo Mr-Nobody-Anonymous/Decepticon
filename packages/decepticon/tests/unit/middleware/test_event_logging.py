@@ -921,7 +921,11 @@ def test_model_call_stamps_model_on_response(tmp_path: Path) -> None:
         response_metadata = {"finish_reason": "stop"}
 
     req = _ModelRequest(
-        tmp_path, "eng-model", messages=["hi"], model="openrouter/qwen/qwen3-coder:free", agent="recon"
+        tmp_path,
+        "eng-model",
+        messages=["hi"],
+        model="openrouter/qwen/qwen3-coder:free",
+        agent="recon",
     )
     mw.wrap_model_call(req, lambda _r: _Resp())
     events = list(read_events(_events_path(tmp_path, "eng-model")))
@@ -935,9 +939,7 @@ def test_model_call_emits_llm_error_and_reraises_without_leaking_message(tmp_pat
     class _FakeAuthError(RuntimeError):
         status_code = 401
 
-    req = _ModelRequest(
-        tmp_path, "eng-err", messages=["hi"], model="openai/gpt-5", agent="recon"
-    )
+    req = _ModelRequest(tmp_path, "eng-err", messages=["hi"], model="openai/gpt-5", agent="recon")
 
     def _fail(_req: object) -> object:
         raise _FakeAuthError("invalid key sk-secret-should-not-appear")
@@ -970,7 +972,11 @@ async def test_async_model_call_emits_llm_error_and_reraises(tmp_path: Path) -> 
         status_code = 429
 
     req = _ModelRequest(
-        tmp_path, "eng-async-err", messages=["hi"], model="anthropic/claude-opus-4-8", agent="exploit"
+        tmp_path,
+        "eng-async-err",
+        messages=["hi"],
+        model="anthropic/claude-opus-4-8",
+        agent="exploit",
     )
 
     async def _fail(_req: object) -> object:

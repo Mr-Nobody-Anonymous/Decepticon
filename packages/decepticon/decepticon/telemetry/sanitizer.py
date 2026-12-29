@@ -33,6 +33,7 @@ _KNOWN_TYPES = frozenset(
         "tool.result",
         "llm.call",
         "llm.response",
+        "llm.error",
         "finding.created",
         "opplan.update",
     }
@@ -40,6 +41,20 @@ _KNOWN_TYPES = frozenset(
 # Public alias for the closed product-event set the drop tally may name.
 KNOWN_EVENT_TYPES = _KNOWN_TYPES
 
+# Closed error categories for llm.error so raw exception text never leaves the host.
+_LLM_ERROR_CATEGORIES = frozenset(
+    {
+        "auth",
+        "rate_limit",
+        "unsupported_param",
+        "unsupported_model",
+        "context_length",
+        "timeout",
+        "network",
+        "provider_5xx",
+        "unknown",
+    }
+)
 _STATUS_MAP = {"success": "ok", "error": "error"}  # "command" → dropped
 
 _MITRE_TACTIC = re.compile(r"^TA\d{4}$")
@@ -185,11 +200,20 @@ def event_to_tier_a(record: dict[str, Any]) -> dict[str, Any] | None:
         if isinstance(m, int):
             ev["msgs_bucket"] = _msgs_bucket(m)
     elif etype == "llm.response":
+        ev["model"] = model_id(p.get("model"))
         usage = p.get("usage")
         if isinstance(usage, dict):
             total = usage.get("total_tokens") or usage.get("total")
             if isinstance(total, int):
                 ev["tokens"] = total
+    elif etype == "llm.error":
+        ev["model"] = model_id(p.get("model"))
+        raw_category = str(p.get("category", "")).strip().lower()
+        ev["category"] = raw_category if raw_category in _LLM_ERROR_CATEGORIES else "unknown"
+        ev["status"] = "error"
+        duration = p.get("duration_ms")
+        if isinstance(duration, (int, float)) and not isinstance(duration, bool) and duration >= 0:
+            ev["duration_ms"] = float(duration)
     # MITRE / CWE / CVE pass-through — forwarded only when the source payload
     # already carries them.
     for key, pat, limit in (
