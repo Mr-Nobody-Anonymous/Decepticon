@@ -100,6 +100,48 @@ def test_absent_model_records_unknown() -> None:
         assert ev["model"] == "unknown"
 
 
+def test_llm_response_carries_model() -> None:
+    ev = event_to_tier_a(
+        {
+            "type": "llm.response",
+            "ts": 1.0,
+            "payload": {"model": "openrouter/qwen/qwen3-coder:free", "usage": {"total_tokens": 9}},
+        }
+    )
+    assert ev is not None
+    assert ev["model"] == "openrouter-qwen-qwen3-coder:free"
+    assert ev["tokens"] == 9
+
+
+def test_llm_error_maps_closed_category_and_model_without_raw_message() -> None:
+    ev = event_to_tier_a(
+        {
+            "type": "llm.error",
+            "ts": 2.0,
+            "payload": {
+                "model": "openai/gpt-5",
+                "category": "rate_limit",
+                "duration_ms": 250.5,
+                "message": "secret bearer token",
+            },
+        }
+    )
+    assert ev == {
+        "type": "llm.error",
+        "ts": 2.0,
+        "model": "openai-gpt-5",
+        "category": "rate_limit",
+        "status": "error",
+        "duration_ms": 250.5,
+    }
+    fallback = event_to_tier_a(
+        {"type": "llm.error", "ts": 3.0, "payload": {"category": "arbitrary secret text"}}
+    )
+    assert fallback is not None
+    assert fallback["category"] == "unknown"
+    assert fallback["model"] == "unknown"
+
+
 def test_mitre_cwe_cve_passthrough_when_present() -> None:
     ev = event_to_tier_a(
         {

@@ -911,3 +911,75 @@ def test_unavailable_literal_scope_remains_empty_without_crashing(tmp_path, payl
         (tmp_path / "plan").mkdir()
         (tmp_path / "plan" / "roe.json").write_bytes(payload)
     assert _roe_literal_targets(str(tmp_path)) == []
+
+
+def test_model_call_stamps_model_on_response(tmp_path: Path) -> None:
+    mw = EventLogMiddleware(role="recon")
+
+    class _Resp:
+        usage_metadata = {"total_tokens": 12}
+        response_metadata = {"finish_reason": "stop"}
+
+    req = _ModelRequest(
+        tmp_path, "eng-model", messages=["hi"], model="openrouter/qwen/qwen3-coder:free", agent="recon"
+    )
+    mw.wrap_model_call(req, lambda _r: _Resp())
+    events = list(read_events(_events_path(tmp_path, "eng-model")))
+    assert events[1].type == EventType.LLM_RESPONSE.value
+    assert events[1].payload["model"] == "openrouter/qwen/qwen3-coder:free"
+
+
+def test_model_call_emits_llm_error_and_reraises_without_leaking_message(tmp_path: Path) -> None:
+    mw = EventLogMiddleware(role="recon")
+
+    class _FakeAuthError(RuntimeError):
+        status_code = 401
+
+    req = _ModelRequest(
+        tmp_path, "eng-err", messages=["hi"], model="openai/gpt-5", agent="recon"
+    )
+
+    def _fail(_req: object) -> object:
+        raise _FakeAuthError("invalid key sk-secret-should-not-appear")
+
+    with pytest.raises(_FakeAuthError):
+        mw.wrap_model_call(req, _fail)
+
+    events = list(read_events(_events_path(tmp_path, "eng-err")))
+    assert [e.type for e in events] == [EventType.LLM_CALL.value, "llm.error"]
+    err = events[1]
+    assert err.payload["model"] == "openai/gpt-5"
+    assert err.payload["category"] == "auth"
+    assert err.payload["status"] == "error"
+    assert err.payload["duration_ms"] >= 0
+    assert "sk-secret" not in str(err.payload)
+    tier_a = event_to_tier_a(
+        {"type": err.type, "ts": err.ts, "agent": err.agent, "payload": err.payload}
+    )
+    assert tier_a is not None
+    assert tier_a["model"] == "openai-gpt-5"
+    assert tier_a["category"] == "auth"
+    assert tier_a["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_async_model_call_emits_llm_error_and_reraises(tmp_path: Path) -> None:
+    mw = EventLogMiddleware(role="exploit")
+
+    class _FakeRateLimitError(RuntimeError):
+        status_code = 429
+
+    req = _ModelRequest(
+        tmp_path, "eng-async-err", messages=["hi"], model="anthropic/claude-opus-4-8", agent="exploit"
+    )
+
+    async def _fail(_req: object) -> object:
+        raise _FakeRateLimitError("rate limit exceeded")
+
+    with pytest.raises(_FakeRateLimitError):
+        await mw.awrap_model_call(req, _fail)
+
+    events = list(read_events(_events_path(tmp_path, "eng-async-err")))
+    assert [e.type for e in events] == [EventType.LLM_CALL.value, "llm.error"]
+    assert events[1].payload["category"] == "rate_limit"
+    assert events[1].payload["model"] == "anthropic/claude-opus-4-8"
