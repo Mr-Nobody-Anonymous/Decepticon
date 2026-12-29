@@ -10,6 +10,9 @@ use serde_json::{Value, json};
 use super::{Objective, ObjectiveStatus, Opplan, PlanFact};
 
 pub const VIRTUAL_PATH: &str = "/workspace/plan/opplan.json";
+// Match SandboxBackend::edit's inline limit; above 50 KB combined old+new bytes
+// the harness stages temp files under /tmp which DaemonSandbox rejects (#2122).
+pub(crate) const EDIT_INLINE_BYTE_LIMIT: usize = 50_000;
 
 pub fn from_state(state: &Value) -> Result<Opplan, String> {
     serde_json::from_value(json!({
@@ -133,10 +136,38 @@ pub async fn save(
     let content = file_text(plan, &saved_at).map_err(|error| error.to_string())?;
     if old.as_deref() != Some(content.as_str()) {
         let error = if let Some(previous) = old {
-            backend
-                .edit(&mut cx, VIRTUAL_PATH, &previous, &content, false)
-                .await
-                .error
+            if previous.len() + content.len() > EDIT_INLINE_BYTE_LIMIT {
+                let files = [(VIRTUAL_PATH.to_string(), content.as_bytes().to_vec())];
+                match backend.upload_files(&mut cx, &files) {
+                    Some(upload) => {
+                        let responses = upload.await;
+                        match responses.first().and_then(|resp| resp.error.as_deref()) {
+                            Some("upload_files unsupported") => {
+                                backend
+                                    .edit(&mut cx, VIRTUAL_PATH, &previous, &content, false)
+                                    .await
+                                    .error
+                            }
+                            Some(err) => Some(err.to_string()),
+                            None if responses.is_empty() => {
+                                Some("OPPLAN upload returned empty response".into())
+                            }
+                            None => None,
+                        }
+                    }
+                    None => {
+                        backend
+                            .edit(&mut cx, VIRTUAL_PATH, &previous, &content, false)
+                            .await
+                            .error
+                    }
+                }
+            } else {
+                backend
+                    .edit(&mut cx, VIRTUAL_PATH, &previous, &content, false)
+                    .await
+                    .error
+            }
         } else {
             backend.write(&mut cx, VIRTUAL_PATH, &content).await.error
         };

@@ -16,6 +16,7 @@ from deepagents.backends.protocol import (
     EditResult,
     FileDownloadResponse,
     FileInfo,
+    FileUploadResponse,
     GlobResult,
     GrepMatch,
     GrepResult,
@@ -367,6 +368,31 @@ class EngagementFilesystemBackend(BackendProtocol):
         return [
             FileDownloadResponse(path=paths[i], content=response.content, error=response.error)
             for i, response in enumerate(result)
+        ]
+
+    def upload_files(self, files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
+        self._ensure_root()
+        mapped: list[tuple[str, bytes]] = []
+        for path, content in files:
+            try:
+                real_path = self._real(path)
+            except ValueError:
+                return [
+                    FileUploadResponse(path=req_path, error="invalid_path") for req_path, _ in files
+                ]
+            if self._roe_locked(real_path):
+                return [
+                    FileUploadResponse(path=req_path, error=LOCKED_ROE_ERROR)
+                    for req_path, _ in files
+                ]
+            mapped.append((real_path, content))
+        responses = self._backend.upload_files(mapped)
+        return [
+            FileUploadResponse(
+                path=files[i][0],
+                error=self._mask(response.error, mapped[i][0]) if response.error else None,
+            )
+            for i, response in enumerate(responses)
         ]
 
 

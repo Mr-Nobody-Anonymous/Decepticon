@@ -44,6 +44,9 @@ _run_sandbox_backend: ContextVar[BackendProtocol | None] = ContextVar(
 
 OPPLAN_FILE_SCHEMA_VERSION = "2"
 OPPLAN_VIRTUAL_PATH = "/workspace/plan/opplan.json"
+# Match SandboxBackend::edit's inline limit; above 50 KB combined old+new bytes
+# the harness stages temp files under /tmp which DaemonSandbox rejects (#2122).
+_EDIT_INLINE_BYTE_LIMIT = 50_000
 _UNSET = object()
 
 
@@ -432,6 +435,18 @@ def _write_text_to_backend(
 
     if old_content == content:
         return None
+
+    combined_bytes = len(old_content.encode("utf-8")) + len(content.encode("utf-8"))
+    upload_fn = getattr(backend, "upload_files", None)
+    if combined_bytes > _EDIT_INLINE_BYTE_LIMIT and callable(upload_fn):
+        try:
+            responses = upload_fn([(file_path, content.encode("utf-8"))])
+        except NotImplementedError:
+            responses = None
+        if responses is not None:
+            if not responses:
+                return f"Upload failed for '{file_path}': empty response"
+            return responses[0].error
 
     edit_result = backend.edit(file_path, old_content, content)
     return edit_result.error
