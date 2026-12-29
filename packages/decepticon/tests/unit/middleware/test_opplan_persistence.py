@@ -1031,3 +1031,59 @@ def test_format_opplan_for_agent_empty_does_not_say_all_complete() -> None:
     """Regression: empty objectives list must not report all-done (vacuous all())."""
     out = _format_opplan_for_agent([], "demo", "apt-x")
     assert "ALL OBJECTIVES COMPLETE" not in out
+
+
+def test_persist_large_opplan_uses_upload_files_instead_of_oversized_edit(tmp_path: Path) -> None:
+    """Avoid edit staging above 50 KB combined old+new bytes (#2122)."""
+    inner = _backend(tmp_path)
+
+    class _NoLargeEditBackend(FilesystemBackend):
+        def __init__(self, root: Path) -> None:
+            super().__init__(root_dir=root, virtual_mode=True)
+            self.edit_calls = 0
+            self.upload_calls = 0
+
+        def edit(self, file_path: str, old_string: str, new_string: str, replace_all: bool = False):
+            self.edit_calls += 1
+            if len(old_string.encode("utf-8")) + len(new_string.encode("utf-8")) > 50_000:
+                from deepagents.backends.protocol import EditResult
+
+                return EditResult(error=f"Error editing file '{file_path}': invalid_path")
+            return super().edit(file_path, old_string, new_string, replace_all=replace_all)
+
+        def upload_files(self, files: list[tuple[str, bytes]]):
+            self.upload_calls += 1
+            return super().upload_files(files)
+
+    backend = _NoLargeEditBackend(tmp_path)
+    long_notes = "x" * 28_000
+    assert (
+        _persist_opplan_to_backend(
+            backend,
+            "/workspace",
+            [_obj_dict("OBJ-001", notes=long_notes)],
+            engagement_name="demo",
+            threat_profile="apt-x",
+            revision=1,
+            strict=True,
+            expected_revision=0,
+        )
+        is None
+    )
+    err = _persist_opplan_to_backend(
+        backend,
+        "/workspace",
+        [_obj_dict("OBJ-001", notes=long_notes + " updated")],
+        engagement_name="demo",
+        threat_profile="apt-x",
+        revision=2,
+        strict=True,
+        expected_revision=1,
+    )
+    assert err is None
+    assert backend.upload_calls == 1
+    assert backend.edit_calls == 0
+    saved = json.loads(_opplan_path(tmp_path).read_text(encoding="utf-8"))
+    assert saved["revision"] == 2
+    assert saved["objectives"][0]["notes"] == long_notes + " updated"
+    assert inner.read("/workspace/plan/opplan.json").error is None
