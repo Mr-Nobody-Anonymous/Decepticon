@@ -374,7 +374,7 @@ def test_sink_records_transport_drops_without_breaking_schema() -> None:
     def fail_413(_url: str, _body: bytes) -> None:
         raise urllib.error.HTTPError("https://gw.example", 413, "too large", {}, None)
 
-    sink = TelemetrySink(_cfg(TelemetryMode.MINIMAL, "https://gw.example"), transport=fail_413)
+    sink = TelemetrySink(_cfg(TelemetryMode.BASIC, "https://gw.example"), transport=fail_413)
     sink.record("tool.call", {"tool": "nmap"})
     sink.flush()
     assert sink.transport_drop_stats() == {"http_413": 1}

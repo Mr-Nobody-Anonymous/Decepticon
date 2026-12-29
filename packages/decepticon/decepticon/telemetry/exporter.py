@@ -33,6 +33,19 @@ Transport = Callable[[str, bytes], None]
 # 403 by Cloudflare's bot protection in front of the workers.dev gateway, which
 # would silently drop every batch — so we identify as ourselves.
 _USER_AGENT = "decepticon-telemetry/1.0"
+# Keep serialized envelopes below the gateway's 256 KiB request cap (#1813).
+DEFAULT_MAX_BODY_BYTES = 220 * 1024
+
+
+def _transport_drop_category(exc: BaseException) -> str:
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.code in (400, 413, 422, 429):
+            return f"http_{exc.code}"
+        if 400 <= exc.code <= 499:
+            return "http_4xx"
+        if 500 <= exc.code <= 599:
+            return "http_5xx"
+    return "network"
 
 
 def _http_post(url: str, body: bytes) -> None:
@@ -58,12 +71,16 @@ class BatchExporter:
         batch_size: int = 50,
         flush_interval_s: float = 30.0,
         max_queue: int = 1000,
+        max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
+        on_drop: Callable[[str, int], None] | None = None,
         transport: Transport | None = None,
     ) -> None:
         self._endpoint = endpoint
         self._envelope = envelope
         self._batch_size = batch_size
         self._max_queue = max_queue
+        self._max_body_bytes = max_body_bytes
+        self._on_drop = on_drop
         self._transport = transport or _http_post
         self._buf: list[dict[str, Any]] = []
         self._lock = threading.Lock()
@@ -85,17 +102,55 @@ class BatchExporter:
             if not self._closed:
                 self._arm_timer()
 
+    def _report_drop(self, category: str, count: int) -> None:
+        if self._on_drop is not None and count > 0:
+            self._on_drop(category, count)
+
     def record(self, event: dict[str, Any]) -> None:
         """Enqueue one Tier-A event; flush inline when the batch is full."""
+        evicted = False
         with self._lock:
             if self._closed:
                 return
             if len(self._buf) >= self._max_queue:
                 self._buf.pop(0)  # bounded buffer — drop oldest, never grow unbounded
+                evicted = True
             self._buf.append(event)
             full = len(self._buf) >= self._batch_size
+        if evicted:
+            self._report_drop("queue_overflow", 1)
         if full:
             self.flush()
+
+    def _send_batch(self, batch: list[dict[str, Any]]) -> None:
+        if self._max_body_bytes > 0 and len(batch) > 1:
+            approx = len(json.dumps(batch, separators=(",", ":")).encode("utf-8"))
+            if approx > self._max_body_bytes:
+                midpoint = len(batch) // 2
+                self._send_batch(batch[:midpoint])
+                self._send_batch(batch[midpoint:])
+                return
+        try:
+            body = json.dumps(self._envelope(batch), separators=(",", ":")).encode("utf-8")
+        except (TypeError, ValueError) as exc:
+            self._report_drop("network", len(batch))
+            log.debug("telemetry serialize failed (%s events dropped): %s", len(batch), exc)
+            return
+        if self._max_body_bytes > 0 and len(body) > self._max_body_bytes:
+            if len(batch) == 1:
+                self._report_drop("payload_too_large", 1)
+                log.debug("telemetry single event exceeded %s bytes; dropped", self._max_body_bytes)
+                return
+            midpoint = len(batch) // 2
+            self._send_batch(batch[:midpoint])
+            self._send_batch(batch[midpoint:])
+            return
+        try:
+            self._transport(self._endpoint, body)
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            # Drop the batch — telemetry is best-effort, never a run blocker.
+            self._report_drop(_transport_drop_category(exc), len(batch))
+            log.debug("telemetry flush failed (%s events dropped): %s", len(batch), exc)
 
     def flush(self) -> None:
         """Ship the current buffer. Swallows all errors (offline-tolerant)."""
@@ -104,12 +159,7 @@ class BatchExporter:
                 return
             batch = self._buf
             self._buf = []
-        try:
-            body = json.dumps(self._envelope(batch), separators=(",", ":")).encode("utf-8")
-            self._transport(self._endpoint, body)
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            # Drop the batch — telemetry is best-effort, never a run blocker.
-            log.debug("telemetry flush failed (%s events dropped): %s", len(batch), exc)
+        self._send_batch(batch)
 
     def close(self) -> None:
         """Final flush and stop the timer."""

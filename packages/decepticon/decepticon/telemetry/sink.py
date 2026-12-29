@@ -78,11 +78,15 @@ class TelemetrySink:
         # being silently discarded. Source separates lost product events from
         # rejected trajectory steps.
         self._drops: dict[tuple[str, str, str], int] = {}
+        # Transport and queue-overflow drops tracked separately so we never emit
+        # a `source` value older deployed gateways reject (#1813).
+        self._transport_drops: dict[str, int] = {}
         self._exporter: BatchExporter | None = None
         if config.enabled and config.endpoint:
             self._exporter = BatchExporter(
                 endpoint=config.endpoint,
                 envelope=self._envelope,
+                on_drop=self._count_transport_drop,
                 transport=transport,
             )
 
@@ -237,6 +241,15 @@ class TelemetrySink:
         self.record(
             "opplan.update", {"phase": phase, "status": status}, agent, session_id=session_id
         )
+
+    def _count_transport_drop(self, category: str, count: int) -> None:
+        with self._step_lock:
+            self._transport_drops[category] = self._transport_drops.get(category, 0) + count
+
+    def transport_drop_stats(self) -> dict[str, int]:
+        """Return a snapshot of exporter queue and HTTP/network drop counts."""
+        with self._step_lock:
+            return dict(self._transport_drops)
 
     def _count_drop(self, klass: str, *, source: str, event_type: str = "") -> None:
         """Tally one fail-closed drop by class and source — never the value or path."""
