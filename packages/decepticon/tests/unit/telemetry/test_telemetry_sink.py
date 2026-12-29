@@ -366,3 +366,16 @@ def test_session_id_is_scoped_to_the_install(monkeypatch) -> None:
 
     # The raw name is still not recoverable from the id.
     assert "test" not in a and len(a) == 16
+
+
+def test_sink_records_transport_drops_without_breaking_schema() -> None:
+    import urllib.error
+
+    def fail_413(_url: str, _body: bytes) -> None:
+        raise urllib.error.HTTPError("https://gw.example", 413, "too large", {}, None)
+
+    sink = TelemetrySink(_cfg(TelemetryMode.MINIMAL, "https://gw.example"), transport=fail_413)
+    sink.record("tool.call", {"tool": "nmap"})
+    sink.flush()
+    assert sink.transport_drop_stats() == {"http_413": 1}
+    sink.close()

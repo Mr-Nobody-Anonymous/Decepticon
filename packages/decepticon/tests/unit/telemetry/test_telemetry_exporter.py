@@ -100,3 +100,67 @@ def test_bounded_queue_drops_oldest() -> None:
     payload = json.loads(sent[0])
     # only the last 5 survive the bounded buffer
     assert [e["ts"] for e in payload["events"]] == [3, 4, 5, 6, 7]
+
+
+def test_flush_splits_oversized_batches_under_body_limit() -> None:
+    sent: list[bytes] = []
+    drops: list[tuple[str, int]] = []
+    exp = BatchExporter(
+        endpoint="https://gw.example",
+        envelope=_envelope,
+        batch_size=50,
+        flush_interval_s=0,
+        max_body_bytes=1200,
+        on_drop=lambda cat, n: drops.append((cat, n)),
+        transport=lambda _url, body: sent.append(body),
+    )
+    for i in range(6):
+        exp.record({"type": "trajectory.step", "ts": i, "text": "a" * 350})
+    exp.close()
+    assert len(sent) >= 2
+    assert all(len(body) <= 1200 for body in sent)
+    delivered = [ev["ts"] for body in sent for ev in json.loads(body)["events"]]
+    assert delivered == [0, 1, 2, 3, 4, 5]
+    assert drops == []
+
+
+def test_single_oversized_event_is_dropped_and_tallied() -> None:
+    sent: list[bytes] = []
+    drops: list[tuple[str, int]] = []
+    exp = BatchExporter(
+        endpoint="https://gw.example",
+        envelope=_envelope,
+        batch_size=10,
+        flush_interval_s=0,
+        max_body_bytes=500,
+        on_drop=lambda cat, n: drops.append((cat, n)),
+        transport=lambda _url, body: sent.append(body),
+    )
+    exp.record({"type": "trajectory.step", "ts": 1, "text": "x" * 1000})
+    exp.close()
+    assert sent == []
+    assert drops == [("payload_too_large", 1)]
+
+
+def test_transport_and_queue_drops_report_closed_categories() -> None:
+    import urllib.error
+
+    drops: list[tuple[str, int]] = []
+
+    def fail_429(_url: str, _body: bytes) -> None:
+        raise urllib.error.HTTPError("https://gw.example", 429, "rate limited", {}, None)
+
+    exp = BatchExporter(
+        endpoint="https://gw.example",
+        envelope=_envelope,
+        batch_size=10,
+        flush_interval_s=0,
+        max_queue=2,
+        on_drop=lambda cat, n: drops.append((cat, n)),
+        transport=fail_429,
+    )
+    for i in range(3):
+        exp.record({"type": "tool.call", "ts": i})
+    exp.close()
+    assert ("queue_overflow", 1) in drops
+    assert ("http_429", 2) in drops
