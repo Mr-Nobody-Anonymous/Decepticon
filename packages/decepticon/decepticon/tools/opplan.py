@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import posixpath
 import re
 from contextvars import ContextVar
@@ -651,6 +652,8 @@ def build_opplan_tools(backend: BackendProtocol | None = None) -> list:
             "existing node unchanged when appending new nodes). expected_revision must match the "
             "current plan. Running and terminal objectives cannot be rewritten or removed. "
             "Set workflow_stage on each leaf to its pinned WORKFLOW stage ID. "
+            "When DECEPTICON_RUNTIME_ENGAGEMENT is active, engagement_name must match it "
+            "or be omitted. "
             "Use this to create or replan a DAG, then dispatch only ready objectives."
         )
     )
@@ -746,7 +749,14 @@ def build_opplan_tools(backend: BackendProtocol | None = None) -> list:
                 return _tool_error(
                     tool_call_id, f"Use record_plan_fact to record evidence for {fact.id}."
                 )
-        name = engagement_name or state.get("engagement_name", "")
+        active_engagement = os.environ.get("DECEPTICON_RUNTIME_ENGAGEMENT", "")
+        if active_engagement and engagement_name and engagement_name != active_engagement:
+            return _tool_error(
+                tool_call_id,
+                f"engagement_name must match launcher runtime engagement "
+                f"'{active_engagement}', got '{engagement_name}'.",
+            )
+        name = engagement_name or state.get("engagement_name", "") or active_engagement
         profile = threat_profile or state.get("threat_profile", "")
         next_revision = current_revision + 1
         rows = [objective.model_dump(mode="json") for objective in proposed]

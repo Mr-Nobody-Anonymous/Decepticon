@@ -62,6 +62,35 @@ fn old_facts(state: &Value) -> Result<HashMap<String, PlanFact>, String> {
         .collect()
 }
 
+fn resolve_engagement_name(
+    state: &Value,
+    args: &Map<String, Value>,
+    active: &str,
+) -> Result<String, String> {
+    let requested = args
+        .get("engagement_name")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty());
+    if !active.is_empty()
+        && let Some(value) = requested
+        && value != active
+    {
+        return Err(format!(
+            "engagement_name must match launcher runtime engagement '{active}', got '{value}'."
+        ));
+    }
+    Ok(requested
+        .or_else(|| {
+            state
+                .get("engagement_name")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+        })
+        .or((!active.is_empty()).then_some(active))
+        .unwrap_or("")
+        .to_owned())
+}
+
 pub fn prepare(
     state: &Value,
     args: &Map<String, Value>,
@@ -178,13 +207,8 @@ pub fn prepare(
             ));
         }
     }
-    let name = args
-        .get("engagement_name")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .or_else(|| state.get("engagement_name").and_then(Value::as_str))
-        .unwrap_or("")
-        .to_owned();
+    let active = std::env::var("DECEPTICON_RUNTIME_ENGAGEMENT").unwrap_or_default();
+    let name = resolve_engagement_name(state, args, &active)?;
     let profile = args
         .get("threat_profile")
         .and_then(Value::as_str)
@@ -308,7 +332,7 @@ pub fn tool(backend: BackendRef) -> ToolRef {
                 "objectives":{"type":"array","items":objective_schema},
                 "expected_revision":{"type":"integer","minimum":0},
                 "facts":{"type":"array","items":fact_schema},
-                "engagement_name":{"type":"string"},
+                "engagement_name":{"type":"string","description":"When DECEPTICON_RUNTIME_ENGAGEMENT is active, must match it or be omitted."},
                 "threat_profile":{"type":"string"}
             },
             "required":["objectives","expected_revision"]
