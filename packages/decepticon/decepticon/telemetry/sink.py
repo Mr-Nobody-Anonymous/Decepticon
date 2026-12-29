@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import threading
+import time
 from contextvars import ContextVar, Token
 from functools import lru_cache
 from typing import Any
@@ -72,6 +73,9 @@ class TelemetrySink:
         self._step_lock = threading.Lock()
         # (finding_key, confidence state) pairs already emitted this process.
         self._finding_seen: set[tuple[str, str]] = set()
+        # Session lifecycle markers so start/end emit at most once per session.
+        self._started_sessions: dict[str, float] = {}
+        self._ended_sessions: set[str] = set()
         # Tier-C drops, counted by source, class, and discarded product type.
         # Fail-closed dropping is correct but was invisible (a debug log line),
         # so there was no way to tell a quiet run from a run whose corpus was
@@ -222,6 +226,50 @@ class TelemetrySink:
                 self._finding_seen.add((finding_key, state))
             payload["finding_key"] = finding_key
         self.record("finding.created", payload, agent, session_id=sid)
+
+    def record_engagement_start(
+        self,
+        session_id: str,
+        *,
+        model: str | None = None,
+        agent: str | None = None,
+    ) -> None:
+        """Emit ``engagement.start`` once per session id (aggregate-safe)."""
+        if self._exporter is None or not session_id:
+            return
+        with self._step_lock:
+            if session_id in self._started_sessions:
+                return
+            if len(self._started_sessions) >= _FINDING_SEEN_CAP:
+                self._started_sessions.clear()
+            self._started_sessions[session_id] = time.monotonic()
+        self.record("engagement.start", {"model": model}, agent, session_id=session_id)
+
+    def record_engagement_end(
+        self,
+        session_id: str,
+        *,
+        outcome: str = "completed",
+        model: str | None = None,
+        agent: str | None = None,
+        duration_ms: float | None = None,
+    ) -> None:
+        """Emit ``engagement.end`` at most once per session id."""
+        if self._exporter is None or not session_id:
+            return
+        with self._step_lock:
+            if session_id in self._ended_sessions:
+                return
+            if len(self._ended_sessions) >= _FINDING_SEEN_CAP:
+                self._ended_sessions.clear()
+            self._ended_sessions.add(session_id)
+            started_at = self._started_sessions.get(session_id)
+        if duration_ms is None and started_at is not None:
+            duration_ms = round(max(0.0, (time.monotonic() - started_at) * 1000.0), 2)
+        payload: dict[str, Any] = {"model": model, "outcome": outcome}
+        if duration_ms is not None:
+            payload["duration_ms"] = duration_ms
+        self.record("engagement.end", payload, agent, session_id=session_id)
 
     def record_phase(
         self,

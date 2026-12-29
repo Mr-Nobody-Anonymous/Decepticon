@@ -41,6 +41,7 @@ _KNOWN_TYPES = frozenset(
 KNOWN_EVENT_TYPES = _KNOWN_TYPES
 
 _STATUS_MAP = {"success": "ok", "error": "error"}  # "command" → dropped
+_ENGAGEMENT_OUTCOMES = frozenset({"completed", "error", "abandoned", "unknown"})
 
 _MITRE_TACTIC = re.compile(r"^TA\d{4}$")
 _MITRE_TECHNIQUE = re.compile(r"^T\d{4}(\.\d{3})?$")
@@ -184,6 +185,15 @@ def event_to_tier_a(record: dict[str, Any]) -> dict[str, Any] | None:
         m = p.get("messages")
         if isinstance(m, int):
             ev["msgs_bucket"] = _msgs_bucket(m)
+    elif etype == "engagement.start":
+        ev["model"] = model_id(p.get("model"))
+    elif etype == "engagement.end":
+        ev["model"] = model_id(p.get("model"))
+        raw_outcome = str(p.get("outcome", "")).strip().lower()
+        ev["category"] = raw_outcome if raw_outcome in _ENGAGEMENT_OUTCOMES else "unknown"
+        duration = p.get("duration_ms")
+        if isinstance(duration, (int, float)) and not isinstance(duration, bool) and duration >= 0:
+            ev["duration_ms"] = float(duration)
     elif etype == "llm.response":
         usage = p.get("usage")
         if isinstance(usage, dict):

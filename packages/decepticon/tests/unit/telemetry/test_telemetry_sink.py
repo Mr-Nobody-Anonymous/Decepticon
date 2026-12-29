@@ -376,8 +376,12 @@ def test_lifecycle_start_and_end_emit_once_per_session_with_model() -> None:
     )
     sink.record_engagement_start("sess-1", model="openai/gpt-5", agent="decepticon")
     sink.record_engagement_start("sess-1", model="openai/gpt-5", agent="recon")
-    sink.record_engagement_end("sess-1", outcome="completed", model="openai/gpt-5", agent="decepticon")
-    sink.record_engagement_end("sess-1", outcome="abandoned", model="openai/gpt-5", agent="decepticon")
+    sink.record_engagement_end(
+        "sess-1", outcome="completed", model="openai/gpt-5", agent="decepticon"
+    )
+    sink.record_engagement_end(
+        "sess-1", outcome="abandoned", model="openai/gpt-5", agent="decepticon"
+    )
     sink.close()
 
     events = [ev for env in sent for ev in env["events"]]

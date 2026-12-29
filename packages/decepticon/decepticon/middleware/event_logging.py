@@ -491,8 +491,10 @@ class EventLogMiddleware(AgentMiddleware):
         event_log, agent, sid = self._context(request)
         if event_log is None:
             return
+        model = _model_name(request)
+        self._telemetry.record_engagement_start(sid, model=model, agent=agent)
         messages = getattr(request, "messages", None) or []
-        payload: dict[str, Any] = {"messages": len(messages), "model": _model_name(request)}
+        payload: dict[str, Any] = {"messages": len(messages), "model": model}
         self._safe_append(event_log, EventType.LLM_CALL, payload, agent, sid)
 
     def _emit_llm_response(self, request: Any, response: Any) -> None:

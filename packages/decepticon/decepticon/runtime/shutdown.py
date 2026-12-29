@@ -489,6 +489,14 @@ def _write_checkpoint_event_if_available(
     }
     with events_path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(event, default=str) + "\n")
+    try:
+        from decepticon.telemetry.sink import get_sink, session_id_for
+
+        engagement = state.get("engagement_name") if isinstance(state, Mapping) else None
+        sid = session_id_for(str(engagement) if engagement else workspace.name)
+        get_sink().record_engagement_end(sid, outcome="abandoned")
+    except Exception:  # noqa: BLE001 - telemetry must never block shutdown
+        log.debug("shutdown: engagement.end telemetry emit failed", exc_info=True)
     return True
 
 
