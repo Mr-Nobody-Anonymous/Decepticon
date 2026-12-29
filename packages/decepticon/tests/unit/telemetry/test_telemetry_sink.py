@@ -366,3 +366,27 @@ def test_session_id_is_scoped_to_the_install(monkeypatch) -> None:
 
     # The raw name is still not recoverable from the id.
     assert "test" not in a and len(a) == 16
+
+
+def test_lifecycle_start_and_end_emit_once_per_session_with_model() -> None:
+    sent: list[dict[str, Any]] = []
+    sink = TelemetrySink(
+        _cfg(TelemetryMode.BASIC, "https://gw.example"),
+        transport=lambda _u, body: sent.append(json.loads(body)),
+    )
+    sink.record_engagement_start("sess-1", model="openai/gpt-5", agent="decepticon")
+    sink.record_engagement_start("sess-1", model="openai/gpt-5", agent="recon")
+    sink.record_engagement_end("sess-1", outcome="completed", model="openai/gpt-5", agent="decepticon")
+    sink.record_engagement_end("sess-1", outcome="abandoned", model="openai/gpt-5", agent="decepticon")
+    sink.close()
+
+    events = [ev for env in sent for ev in env["events"]]
+    starts = [ev for ev in events if ev["type"] == "engagement.start"]
+    ends = [ev for ev in events if ev["type"] == "engagement.end"]
+    assert len(starts) == 1
+    assert starts[0]["model"] == "openai-gpt-5"
+    assert starts[0]["session_id"] == "sess-1"
+    assert len(ends) == 1
+    assert ends[0]["category"] == "completed"
+    assert ends[0]["model"] == "openai-gpt-5"
+    assert ends[0]["duration_ms"] >= 0

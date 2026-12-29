@@ -100,6 +100,50 @@ def test_absent_model_records_unknown() -> None:
         assert ev["model"] == "unknown"
 
 
+def test_engagement_lifecycle_carries_model_and_closed_outcome() -> None:
+    start = event_to_tier_a(
+        {
+            "type": "engagement.start",
+            "ts": 1.0,
+            "agent": "decepticon",
+            "payload": {"model": "anthropic/claude-opus-4-8"},
+        }
+    )
+    assert start == {
+        "type": "engagement.start",
+        "ts": 1.0,
+        "agent": "decepticon",
+        "model": "anthropic-claude-opus-4-8",
+    }
+    end = event_to_tier_a(
+        {
+            "type": "engagement.end",
+            "ts": 2.0,
+            "agent": "decepticon",
+            "payload": {
+                "model": "anthropic/claude-opus-4-8",
+                "outcome": "abandoned",
+                "duration_ms": 1500.0,
+                "engagement_name": "secret-client-name",
+            },
+        }
+    )
+    assert end == {
+        "type": "engagement.end",
+        "ts": 2.0,
+        "agent": "decepticon",
+        "model": "anthropic-claude-opus-4-8",
+        "category": "abandoned",
+        "duration_ms": 1500.0,
+    }
+    bad_end = event_to_tier_a(
+        {"type": "engagement.end", "ts": 3.0, "payload": {"outcome": "client-secret"}}
+    )
+    assert bad_end is not None
+    assert bad_end["category"] == "unknown"
+    assert bad_end["model"] == "unknown"
+
+
 def test_mitre_cwe_cve_passthrough_when_present() -> None:
     ev = event_to_tier_a(
         {
