@@ -1031,3 +1031,36 @@ def test_format_opplan_for_agent_empty_does_not_say_all_complete() -> None:
     """Regression: empty objectives list must not report all-done (vacuous all())."""
     out = _format_opplan_for_agent([], "demo", "apt-x")
     assert "ALL OBJECTIVES COMPLETE" not in out
+
+
+def test_commit_opplan_rejects_mismatched_runtime_engagement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DECEPTICON_RUNTIME_ENGAGEMENT", "demo-eng")
+    backend = _backend(tmp_path)
+    state = {"workspace_path": "/workspace", "engagement_name": "demo-eng"}
+    new_obj = {k: v for k, v in _obj_dict("new", title="scan").items() if k != "id"}
+
+    rejected = _call(
+        "commit_opplan",
+        {
+            "objectives": [new_obj],
+            "expected_revision": 0,
+            "engagement_name": "Demo web assessment",
+        },
+        state=state,
+        backend=backend,
+    )
+    assert rejected.update["messages"][0].status == "error"
+    assert "demo-eng" in rejected.update["messages"][0].content
+    assert "engagement_name" not in rejected.update
+    assert not _opplan_path(tmp_path).exists()
+
+    accepted = _call(
+        "commit_opplan",
+        {"objectives": [new_obj], "expected_revision": 0},
+        state=state,
+        backend=backend,
+    )
+    assert accepted.update["plan_revision"] == 1
+    assert accepted.update["engagement_name"] == "demo-eng"

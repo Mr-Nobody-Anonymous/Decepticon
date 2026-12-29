@@ -288,3 +288,29 @@ fn unknown_ids_and_new_active_nodes_are_rejected() {
         "New objective new-id must start pending."
     );
 }
+
+#[test]
+fn runtime_engagement_binding_rejects_mismatched_name() {
+    let args = json!({"engagement_name": "Demo web assessment"});
+    let state = json!({"engagement_name": "demo-eng"});
+    assert_eq!(
+        resolve_engagement_name(&state, args.as_object().unwrap(), "demo-eng")
+            .err()
+            .unwrap(),
+        "engagement_name must match launcher runtime engagement 'demo-eng', got 'Demo web assessment'."
+    );
+    let omitted = json!({});
+    assert_eq!(
+        resolve_engagement_name(&json!({}), omitted.as_object().unwrap(), "demo-eng").unwrap(),
+        "demo-eng"
+    );
+    let matching = json!({"engagement_name": "demo-eng"});
+    assert_eq!(
+        resolve_engagement_name(&state, matching.as_object().unwrap(), "demo-eng").unwrap(),
+        "demo-eng"
+    );
+    assert_eq!(
+        resolve_engagement_name(&state, args.as_object().unwrap(), "").unwrap(),
+        "Demo web assessment"
+    );
+}
